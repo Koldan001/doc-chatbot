@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Document Chatbot</title>
+<style>
+  :root {
+    --bg: #15181c;
+    --panel: #1d2126;
+    --border: #2c3238;
+    --text: #e6e1d8;
+    --muted: #9aa1a9;
+    --accent: #e0a84f;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 40px 16px 64px; }
+  h1 { margin: 0 0 6px; font-size: 28px; font-weight: 650; }
+  h2 { margin: 0 0 14px; font-size: 17px; font-weight: 600; }
+  .muted { color: var(--muted); font-size: 14px; }
+  section { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 20px 22px; margin-top: 22px; }
+  form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  input[type=file] { color: var(--muted); font: inherit; font-size: 14px; flex: 1; min-width: 0; }
+  input[type=file]::file-selector-button { background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; margin-right: 10px; cursor: pointer; font: inherit; font-size: 14px; }
+  textarea { width: 100%; resize: vertical; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; font: inherit; }
+  textarea:focus, button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button { background: var(--accent); color: #1a1408; border: 0; border-radius: 8px; padding: 9px 18px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { filter: brightness(1.08); }
+  button:disabled { opacity: .55; cursor: wait; }
+  ul { list-style: none; padding: 0; margin: 12px 0 0; display: flex; flex-wrap: wrap; gap: 8px; }
+  #upload-status { display: block; }
+  #upload-status li { margin-top: 4px; }
+  #documents li { background: var(--bg); border: 1px solid var(--border); border-radius: 999px; padding: 3px 12px; font-size: 13px; color: var(--muted); }
+  .answer { white-space: pre-wrap; margin: 18px 0 6px; }
+  .citation { background: var(--bg); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 8px; padding: 10px 14px; margin-top: 10px; }
+  .citation p { margin: 0; font-size: 13px; color: var(--accent); }
+  .citation blockquote { margin: 6px 0 0; color: var(--text); font-size: 15px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Document Chatbot</h1>
+  <p class="muted">Upload PDF or DOCX files, then ask questions. Every answer cites the document, page and exact text.</p>
+
+  <section>
+    <h2>1. Upload documents</h2>
+    <form id="upload-form">
+      <input id="files" type="file" accept=".pdf,.docx" multiple required>
+      <button id="upload-button">Upload</button>
+    </form>
+    <ul id="upload-status" class="muted"></ul>
+    <p class="muted" style="margin: 16px 0 0">Uploaded documents</p>
+    <ul id="documents"></ul>
+  </section>
+
+  <section>
+    <h2>2. Ask a question</h2>
+    <form id="ask-form">
+      <textarea id="question" rows="2" placeholder="e.g. How many days per week can I work remotely?" required></textarea>
+      <button id="ask-button">Ask</button>
+    </form>
+    <div id="result"></div>
+  </section>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+
+  function item(text) {
+    const li = document.createElement("li");
+    li.textContent = text;
+    return li;
+  }
+
+  async function loadDocuments() {
+    const names = await (await fetch("/documents")).json();
+    $("documents").replaceChildren(...(names.length ? names.map(item) : [item("None yet")]));
+  }
+
+  $("upload-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData();
+    for (const file of $("files").files) form.append("files", file);
+    $("upload-button").disabled = true;
+    $("upload-status").replaceChildren(item("Reading and indexing, please wait... (large files can take a few minutes)"));
+    try {
+      const response = await fetch("/upload", { method: "POST", body: form });
+      if (!response.ok) throw new Error("Upload failed. Check the server window for details.");
+      const results = await response.json();
+      $("upload-status").replaceChildren(...results.map((r) => item(`${r.name}: ${r.status}`)));
+      $("upload-form").reset();
+      await loadDocuments();
+    } catch (error) {
+      $("upload-status").replaceChildren(item(error.message));
+    } finally {
+      $("upload-button").disabled = false;
+    }
+  });
+
+  $("ask-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    $("ask-button").disabled = true;
+    $("result").replaceChildren(Object.assign(document.createElement("p"), { className: "muted", textContent: "Searching the documents..." }));
+    try {
+      const response = await fetch("/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: $("question").value }),
+      });
+      if (!response.ok) throw new Error("Something went wrong. Check the server window for details.");
+      const data = await response.json();
+      const answer = document.createElement("p");
+      answer.className = "answer";
+      answer.textContent = data.answer;
+      const cards = data.citations.map((c) => {
+        const card = document.createElement("div");
+        card.className = "citation";
+        const source = document.createElement("p");
+        source.textContent = `${c.doc} · page ${c.page}${c.estimated ? " (estimated)" : ""}`;
+        const quote = document.createElement("blockquote");
+        quote.textContent = `"${c.quote}"`;
+        card.append(source, quote);
+        return card;
+      });
+      $("result").replaceChildren(answer, ...cards);
+    } catch (error) {
+      $("result").textContent = error.message;
+    } finally {
+      $("ask-button").disabled = false;
+    }
+  });
+
+  $("question").addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      $("ask-form").requestSubmit();
+    }
+  });
+
+  loadDocuments();
+</script>
+</body>
+</html>
